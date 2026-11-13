@@ -91,3 +91,16 @@ def test_avatar_upload_private(fam, tmp_path, monkeypatch):
     assert client.get("/avatar/hannah").status_code == 200
     assert any(m["avatar_url"] for m in client.get("/api/members").json()["members"])
     assert "/avatar/" not in __import__("app.main", fromlist=["PUBLIC_PREFIXES"]).PUBLIC_PREFIXES  # achter de pincode
+
+
+def test_recipes_api_carries_nutrition_per_person(fam):
+    from app.nutrition import _clean, save_profile
+
+    with_profile = _recipe(fam, "Zalm met rijst", [])
+    without = _recipe(fam, "Nog niet beoordeeld", [])
+    save_profile(fam, with_profile.id, _clean({"kcal": 620, "eiwit_g": 38, "koolhydraten_g": 55, "vet_g": 24}))
+    client = TestClient(app)
+    by_id = {r["id"]: r for r in client.get("/api/recipes").json()["recipes"]}
+    assert by_id[with_profile.id]["nutrition"] == {"kcal": 620, "protein_g": 38, "carbs_g": 55, "fat_g": 24}
+    assert by_id[without.id]["nutrition"] is None
+    assert client.get(f"/api/recipes/{with_profile.id}").json()["nutrition"]["kcal"] == 620

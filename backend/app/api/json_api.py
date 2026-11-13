@@ -17,8 +17,11 @@ from app.models import Recipe
 router = APIRouter(prefix="/api")
 
 
-def _summary(r: Recipe, fans: dict | None = None) -> dict:
+def _summary(r: Recipe, fans: dict | None = None, profiles: dict | None = None) -> dict:
+    from app.nutrition import nutrition_json
+
     return {
+        "nutrition": nutrition_json((profiles or {}).get(r.id)),  # per persoon; None zonder profiel
         "fans": (fans or {}).get(r.id, []),
         "id": r.id, "name": r.name, "servings": r.servings, "total_time": r.total_time,
         "image_url": r.image_url, "gf_mode": r.gf_mode,
@@ -64,8 +67,10 @@ async def api_recipes(q: str = "", filter: str = "", db: Session = Depends(get_d
         query = query.where(Recipe.by_heart.is_(True))
     from app.api.family import fans_map
 
-    fans = fans_map(db)
-    return {"recipes": [_summary(r, fans) for r in db.execute(query).scalars()]}
+    from app.nutrition import profiles_map
+
+    fans, profiles = fans_map(db), profiles_map(db)
+    return {"recipes": [_summary(r, fans, profiles) for r in db.execute(query).scalars()]}
 
 
 class RecipeFlags(BaseModel):
@@ -165,9 +170,10 @@ async def api_recipe(recipe_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "Recept niet gevonden")
     await routes.ensure_matched(db, r)
     from app.api.family import fans_map
+    from app.nutrition import get_profile
 
     return {
-        **_summary(r, fans_map(db)),
+        **_summary(r, fans_map(db), {r.id: get_profile(db, r.id)}),
         "description": r.description,
         "cooked_count": r.cooked_count, "thumbs_up": r.thumbs_up, "thumbs_down": r.thumbs_down,
         "source_url": r.source_url,

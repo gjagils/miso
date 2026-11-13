@@ -63,14 +63,21 @@ async def profile_missing() -> int:
     if not settings.anthropic_api_key:
         return 0
     from app.models import Recipe
-    from app.nutrition import ensure_profile, get_profile
+    from app.nutrition import ensure_profile, get_profile, has_macros, refresh_macros
 
     done = 0
     with SessionLocal() as db:
         for recipe in db.execute(select(Recipe)).scalars().all():
-            if get_profile(db, recipe.id) is None and await ensure_profile(db, recipe):
+            profile = get_profile(db, recipe.id)
+            if profile is None:
+                made = bool(await ensure_profile(db, recipe))
+            elif not has_macros(profile):
+                made = await refresh_macros(db, recipe)  # eiwit/koolhydraten/vet voor Maatje
+            else:
+                continue
+            if made:
                 done += 1
-                await asyncio.sleep(1)  # rustig aan met de Claude-API
+            await asyncio.sleep(1)  # rustig aan met de Claude-API
     return done
 
 
