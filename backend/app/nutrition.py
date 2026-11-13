@@ -24,12 +24,16 @@ from app.models import PlanEntry, Recipe, RecipeProfile
 PROFILE_VERSION = 1
 PROTEINS = ("vis", "vlees", "kip", "vega", "vegan", "peulvruchten", "ei", "zuivel")
 BASES = ("pasta", "rijst", "aardappel", "brood", "noedels", "granen", "wraps", "geen", "overig")
+MACRO_KEYS = ("eiwit_g", "koolhydraten_g", "vet_g")
 CUISINES = ("hollands", "italiaans", "mediterraan", "aziatisch", "indiaas", "mexicaans", "midden-oosters", "overig")
 
 PROFILE_PROMPT = f"""Je bent diëtist en beoordeelt avondmaaltijden voor een Nederlands gezin.
 Je krijgt een recept (naam, aantal personen, ingrediënten). Schat per persoon en antwoord ALLEEN met valid JSON:
 {{
   "kcal": 550,                      // kcal per persoon (geheel getal)
+  "eiwit_g": 30,                    // gram eiwit per persoon
+  "koolhydraten_g": 60,             // gram koolhydraten per persoon
+  "vet_g": 20,                      // gram vet per persoon
   "groente_g": 200,                 // gram groente (incl. peulvruchten-groente, excl. aardappel) per persoon
   "eiwit": "vis",                   // hoofd-eiwitbron, één van: {", ".join(PROTEINS)}
   "basis": "pasta",                 // zetmeelbasis, één van: {", ".join(BASES)}
@@ -49,8 +53,17 @@ def _clean(raw: dict) -> dict:
         v = str(value or "").lower().strip()
         return v if v in allowed else default
 
+    def grams(key):
+        # Macro's ontbreken in profielen van vóór de Maatje-koppeling; dan blijft de sleutel weg.
+        try:
+            return max(0, min(300, int(float(raw[key]))))
+        except (KeyError, TypeError, ValueError):
+            return None
+
     schijf = raw.get("schijf") if isinstance(raw.get("schijf"), dict) else {}
+    macros = {k: v for k in MACRO_KEYS if (v := grams(k)) is not None}
     return {
+        **macros,
         "kcal": max(100, min(2000, int(float(raw.get("kcal") or 0) or 600))),
         "groente_g": max(0, min(1000, int(float(raw.get("groente_g") or 0)))),
         "eiwit": pick(raw.get("eiwit"), PROTEINS, "vlees"),
@@ -96,6 +109,35 @@ def save_profile(db: Session, recipe_id: int, profile: dict) -> None:
         db.add(RecipeProfile(recipe_id=recipe_id, profile_json=json.dumps(profile, ensure_ascii=False),
                              version=PROFILE_VERSION))
     db.commit()
+
+
+def has_macros(profile: dict | None) -> bool:
+    return bool(profile) and all(k in profile for k in MACRO_KEYS)
+
+
+def profiles_map(db: Session) -> dict[int, dict]:
+    """Alle geldige profielen in één query, voor lijsten."""
+    rows = db.execute(select(RecipeProfile).where(RecipeProfile.version == PROFILE_VERSION)).scalars()
+    return {row.recipe_id: json.loads(row.profile_json) for row in rows}
+
+
+def nutrition_json(profile: dict | None) -> dict | None:
+    """Voedingswaarden per persoon voor de JSON-API (Maatje logt hiermee een portie). None zonder profiel;
+    macro's zijn None bij een profiel van vóór de macro-schatting."""
+    if not profile:
+        return None
+    return {"kcal": profile["kcal"], "protein_g": profile.get("eiwit_g"),
+            "carbs_g": profile.get("koolhydraten_g"), "fat_g": profile.get("vet_g")}
+
+
+async def refresh_macros(db: Session, recipe: Recipe) -> bool:
+    """Schat een bestaand profiel opnieuw als de macro's nog ontbreken. Mislukt het, dan blijft het oude staan."""
+    try:
+        save_profile(db, recipe.id, await estimate_profile(recipe))
+        return True
+    except Exception as e:  # noqa: BLE001 - het oude profiel blijft bruikbaar
+        logger.warning("Macros for recipe %s failed: %s", recipe.id, e)
+        return False
 
 
 async def ensure_profile(db: Session, recipe: Recipe) -> dict | None:

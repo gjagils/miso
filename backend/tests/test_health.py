@@ -80,3 +80,20 @@ def test_week_suggest_endpoint_builds_context(db):  # noqa: F811
     assert resp["ok"] and [c["recipe_id"] for c in resp["voorstel"][:2]] == [a.id, b.id]
     assert resp["voorstel"][0]["redenen"] == ["in de bonus (−€1,00)", "nog nooit gekookt", "wens van Hannah"]
     assert "vaker 👎 dan 👍" in resp["voorstel"][1]["redenen"] and "5 weken niet gegeten" in resp["voorstel"][1]["redenen"]
+
+
+def test_clean_keeps_macros_and_bounds_them():
+    p = _clean({"kcal": 600, "eiwit_g": "32.4", "koolhydraten_g": 999, "vet_g": -3})
+    assert (p["eiwit_g"], p["koolhydraten_g"], p["vet_g"]) == (32, 300, 0)
+
+
+def test_old_profile_without_macros_stays_valid():
+    from app.nutrition import has_macros, nutrition_json
+
+    old = prof()
+    assert "eiwit_g" not in old and not has_macros(old)
+    assert nutrition_json(old) == {"kcal": 600, "protein_g": None, "carbs_g": None, "fat_g": None}
+    assert nutrition_json(None) is None
+    new = _clean({"kcal": 550, "eiwit_g": 30, "koolhydraten_g": 60, "vet_g": 20})
+    assert has_macros(new)
+    assert nutrition_json(new) == {"kcal": 550, "protein_g": 30, "carbs_g": 60, "fat_g": 20}
