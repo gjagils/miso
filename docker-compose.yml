@@ -16,7 +16,7 @@ services:
       MISO_SECRET: ${MISO_SECRET:-}  # versleutelt AH-/Mealie-tokens in de database
     volumes:
       - ${DATA_DIR:-./data}:/app/data
-    restart: on-failure:5
+    restart: unless-stopped
 
   # Eenmalige AH-inlogproxy: open http://<nas>:9928/start om je AH-account te koppelen
   miso-login:
@@ -32,4 +32,4 @@ services:
       MISO_SECRET: ${MISO_SECRET:-}
     volumes:
       - ${DATA_DIR:-./data}:/app/data
-    restart: on-failure:5
+    restart: unless-stopped
