@@ -274,7 +274,7 @@ async def parse_sentence(text: str) -> dict[str, str]:
         raise ValueError("ANTHROPIC_API_KEY is niet ingesteld.")
     client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
     message = await client.messages.create(
-        model=await llm.model("snel"), max_tokens=500, system=WISHES_PROMPT,
+        model=await llm.model("snel"), max_tokens=4000, system=WISHES_PROMPT,  # nadenken telt mee
         messages=[{"role": "user", "content": text[:500]}],
     )
     if message.stop_reason == "refusal":

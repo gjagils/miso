@@ -39,3 +39,29 @@ def test_normalize_requires_name_and_ingredients():
         normalize_recipe({"name": "", "ingredients": ["x"]})
     with pytest.raises(ValueError):
         normalize_recipe({"name": "x", "ingredients": []})
+
+
+def test_response_text_skips_thinking_block():
+    """Nieuwere Claude-modellen zetten een thinking-blok (zonder tekst) vóór het antwoord."""
+    from types import SimpleNamespace
+
+    from app.clients.extractor import _parse_json, _response_text
+
+    message = SimpleNamespace(content=[
+        SimpleNamespace(type="thinking", text=None, thinking=""),
+        SimpleNamespace(type="text", text='{"name": "Stoof", '),
+        SimpleNamespace(type="text", text='"ingredients": ["1 ui"]}'),
+    ])
+    assert _parse_json(_response_text(message)) == {"name": "Stoof", "ingredients": ["1 ui"]}
+
+
+def test_response_text_without_text_block_gives_clear_error():
+    from types import SimpleNamespace
+
+    import pytest
+
+    from app.clients.extractor import _parse_json, _response_text
+
+    message = SimpleNamespace(content=[SimpleNamespace(type="thinking", text=None)])
+    with pytest.raises(ValueError, match="geen geldig recept"):
+        _parse_json(_response_text(message))

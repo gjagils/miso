@@ -83,7 +83,7 @@ async def estimate_profile(recipe: Recipe) -> dict:
     client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
     message = await client.messages.create(
         model=await llm.model("snel"),  # korte JSON-taak: snel/goedkoop niveau
-        max_tokens=2000,
+        max_tokens=8000,  # nadenken telt mee
         system=PROFILE_PROMPT,
         messages=[{"role": "user", "content": f"Recept: {recipe.name}\nPersonen: {recipe.servings or 'onbekend'}\n"
                                               f"Ingrediënten:\n{lines}"}],

@@ -143,6 +143,14 @@ async def fetch_url(url: str) -> tuple[str, str]:
     return parse_page(resp.text, str(resp.url))
 
 
+def _response_text(message) -> str:
+    """Tekst uit een Claude-antwoord. Nieuwere modellen denken altijd eerst na, dus het eerste blok is
+    dan een thinking-blok zonder tekst: neem alle tekstblokken, niet blindelings content[0]."""
+    return "".join(
+        b.text for b in message.content if getattr(b, "type", "") == "text" and getattr(b, "text", None)
+    )
+
+
 def _parse_json(response_text: str) -> dict:
     start, end = response_text.find("{"), response_text.rfind("}")
     if start == -1 or end == -1:
@@ -201,11 +209,11 @@ async def extract_recipe(
     client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
     message = await client.messages.create(
         model=await llm.model("slim"),  # recepten uitlezen: slim niveau
-        max_tokens=4000,
+        max_tokens=16000,  # nadenken telt mee; ruim genoeg voor het recept erna
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": content}],
     )
-    return normalize_recipe(_parse_json(message.content[0].text))
+    return normalize_recipe(_parse_json(_response_text(message)))
 
 
 GF_PROMPT = """Je helpt een gezin in Nederland dat elke maaltijd glutenvrij wil kunnen eten voor minstens 1 persoon.
@@ -244,8 +252,8 @@ async def suggest_gluten_free(name: str, ingredient_texts: list[str]) -> dict:
     client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
     message = await client.messages.create(
         model=await llm.model("snel"),  # glutenvrij-voorstel: snel/goedkoop niveau
-        max_tokens=2000,
+        max_tokens=8000,  # nadenken telt mee
         system=GF_PROMPT,
         messages=[{"role": "user", "content": f"Recept: {name}\n\nIngrediënten:\n{listing}"}],
     )
-    return normalize_gf(_parse_json(message.content[0].text), len(ingredient_texts))
+    return normalize_gf(_parse_json(_response_text(message)), len(ingredient_texts))
