@@ -247,6 +247,107 @@ def test_import_text_keeps_source_link_and_uses_shared_photo(db, monkeypatch):
     assert recipe.source_url == "https://miljuschka.nl/x/" and recipe.image_url == f"/image/{recipe.id}"
 
 
+def _serve_instead_of_internet(monkeypatch, pages, status=200):
+    """Laat fetch_url echt lopen, maar met een nagemaakte website in plaats van internet."""
+    import httpx
+
+    from app.clients import extractor
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(status, html=pages(request), request=request)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(extractor, "_check_public_url", lambda url: None)
+    monkeypatch.setattr(extractor.httpx, "AsyncClient",
+                        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+    return seen
+
+
+def test_import_shared_chatgpt_link_makes_recipe(db, monkeypatch):
+    from pathlib import Path
+
+    from tests.test_extractor import CHATGPT_PREVIEW_CARD, CHATGPT_URL
+
+    share_page = (Path(__file__).parent / "data" / "chatgpt_share.html").read_text(encoding="utf-8")
+    # Zoals chatgpt.com: alleen een paginaopvraag krijgt het gesprek, de rest een voorbeeldkaartje.
+    seen = _serve_instead_of_internet(
+        monkeypatch, lambda req: share_page if req.headers.get("sec-fetch-dest") == "document" else CHATGPT_PREVIEW_CARD)
+    got = {}
+
+    async def fake_extract(text=None, images=None):
+        got["text"] = text
+        return {"name": "Citroen-mascarponetoetje", "description": "", "servings": "10", "total_time": "",
+                "ingredients": [{"text": "250 gram mascarpone", "search": "mascarpone", "skip": False,
+                                 "quantity": 1, "product": None}],
+                "instructions": ["Klop tot een luchtige room."]}
+
+    monkeypatch.setattr(routes, "extract_recipe", fake_extract)
+    r = TestClient(app).post("/api/import", data={"url": CHATGPT_URL}).json()
+    assert r["ok"] and r["name"] == "Citroen-mascarponetoetje"
+    assert "250 gram mascarpone" in got["text"] and "Aanmelden" not in got["text"]
+    assert "Miso" in seen[0].headers["user-agent"]
+    recipe = db.get(Recipe, r["id"])
+    assert recipe.source_url == CHATGPT_URL and not recipe.image_url
+
+
+def test_import_unreadable_link_says_paste_the_text_without_asking_claude(db, monkeypatch):
+    from tests.test_extractor import CHATGPT_PREVIEW_CARD, CHATGPT_URL
+
+    _serve_instead_of_internet(monkeypatch, lambda req: CHATGPT_PREVIEW_CARD)
+
+    async def fake_extract(text=None, images=None):
+        raise AssertionError("een lege pagina hoort niet naar Claude te gaan")
+
+    monkeypatch.setattr(routes, "extract_recipe", fake_extract)
+    resp = TestClient(app).post("/api/import", data={"url": CHATGPT_URL})
+    r = resp.json()
+    assert not r["ok"] and "niet lezen" in r["error"] and "tekstvak" in r["error"]
+    assert db.query(Recipe).count() == 0
+
+
+def test_import_unreadable_link_with_pasted_text_uses_the_text(db, monkeypatch):
+    """De melding zegt: plak de tekst onder de link. Dan moet dat ook werken als de link blijft staan."""
+    from tests.test_extractor import CHATGPT_PREVIEW_CARD, CHATGPT_URL
+
+    _serve_instead_of_internet(monkeypatch, lambda req: CHATGPT_PREVIEW_CARD)
+    got = {}
+
+    async def fake_extract(text=None, images=None):
+        got["text"] = text
+        return {"name": "Toetje", "description": "", "servings": "", "total_time": "",
+                "ingredients": [{"text": "250 gram mascarpone", "search": "mascarpone", "skip": False,
+                                 "quantity": 1, "product": None}],
+                "instructions": ["Klop."]}
+
+    monkeypatch.setattr(routes, "extract_recipe", fake_extract)
+    r = TestClient(app).post("/api/import", data={"url": CHATGPT_URL, "text": "Toetje\n250 gram mascarpone"}).json()
+    assert r["ok"] and got["text"] == "Toetje\n250 gram mascarpone"
+    assert db.get(Recipe, r["id"]).source_url == CHATGPT_URL
+
+
+def test_import_blocked_link_with_pasted_text_uses_the_text(db, monkeypatch):
+    """Weigert de site Miso (403), dan telt de geplakte tekst en blijft de link als bron bewaard."""
+    _serve_instead_of_internet(monkeypatch, lambda req: "Forbidden", status=403)
+    got = {}
+
+    async def fake_extract(text=None, images=None):
+        got["text"] = text
+        return {"name": "Toetje", "description": "", "servings": "", "total_time": "",
+                "ingredients": [{"text": "1 ei", "search": "ei", "skip": False, "quantity": 1, "product": None}],
+                "instructions": ["Klop."]}
+
+    monkeypatch.setattr(routes, "extract_recipe", fake_extract)
+    client = TestClient(app)
+    r = client.post("/api/import", data={"url": "https://dicht.example/r", "text": "Toetje\n1 ei"}).json()
+    assert r["ok"] and got["text"] == "Toetje\n1 ei"
+    assert db.get(Recipe, r["id"]).source_url == "https://dicht.example/r"
+    blocked = client.post("/api/import", data={"url": "https://dicht.example/r"}).json()
+    assert not blocked["ok"] and "niet meelezen" in blocked["error"]
+
+
 def test_replace_photo_saves_upload(db, tmp_path, monkeypatch):
     import io
 

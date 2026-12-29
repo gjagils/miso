@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.clients.ah import ah_client, convert_ah_recipe, get_shopping_list
-from app.clients.extractor import extract_recipe, fetch_url, suggest_gluten_free
+from app.clients.extractor import UnreadablePage, extract_recipe, fetch_url, suggest_gluten_free
 from app.clients.mealie import MealieClient, clean_search, convert_recipe
 from app.matching import MATCH_VERSION, choose, container_count, has_no_product, is_equipment, is_pantry, needed, pack_size, packs_for, query_terms, score, search_queries
 from app.config import settings
@@ -431,8 +431,14 @@ async def import_recipe(
     try:
         image_url = ""
         if url:
-            page_text, image_url = await fetch_url(url)
-            text = f"{text}\n\n{page_text}" if text else page_text
+            try:
+                page_text, image_url = await fetch_url(url)
+            except (UnreadablePage, httpx.HTTPError) as e:
+                if not (text or image_list):
+                    raise
+                logger.info("Fetching %s failed (%s); importing from the pasted text or photos", url, e)
+                page_text = ""  # link niet te lezen, maar er is tekst of een foto bij: daarmee verder
+            text = "\n\n".join(part for part in (text, page_text) if part)
         raw = await extract_recipe(text=text or None, images=image_list or None)
     except httpx.HTTPError as e:
         logger.error("Fetching %s failed: %s", url, e)

@@ -17,6 +17,22 @@ from app.logging_config import logger
 
 MAX_IMAGE_BYTES = 4_800_000  # Claude API limit is 5MB, keep margin
 MAX_TEXT_CHARS = 30_000
+MIN_PAGE_CHARS = 200  # minder tekst dan dit is geen recept maar een lege of afgeschermde pagina
+
+USER_AGENT = "Mozilla/5.0 (compatible; Miso/1.1)"
+# ChatGPT stuurt een gedeeld gesprek alleen mee als het verzoek om de pagina zelf vraagt (Sec-Fetch-Dest:
+# document, een kop die een browser bij een paginaopvraag zet); anders komt er een voorbeeldkaartje zonder
+# inhoud terug. Miso blijft zich met zijn eigen naam melden.
+CHATGPT_HOSTS = {"chatgpt.com", "www.chatgpt.com"}
+DOCUMENT_HEADERS = {"Accept": "text/html,application/xhtml+xml", "Sec-Fetch-Dest": "document"}
+
+
+class UnreadablePage(ValueError):
+    """De pagina kwam binnen, maar er staat geen recepttekst in."""
+
+
+UNREADABLE_PAGE = ("Miso kan het recept op deze link niet lezen. Plak de tekst van het recept in het tekstvak "
+                   "onder de link, of kies screenshots van het recept.")
 
 SYSTEM_PROMPT = """Je bent een expert in het lezen van recepten uit websites, tekst en foto's.
 Zet het recept om naar gestructureerd JSON. Antwoord ALLEEN met valid JSON, geen tekst eromheen:
@@ -106,9 +122,38 @@ def _find_recipe_jsonld(soup: BeautifulSoup) -> dict | None:
     return None
 
 
+def _find_chatgpt_share(soup: BeautifulSoup) -> str:
+    """Tekst van een gedeeld ChatGPT-gesprek: die staat als JSON in de pagina, niet in de zichtbare tekst.
+
+    De opbouw is niet gedocumenteerd en kan veranderen; alles wat afwijkt levert "" op (dan volgt de melding).
+    """
+    def field(node, key):
+        return node.get(key) if isinstance(node, dict) else None
+
+    tag = soup.find("script", id="octane-conversation-transcript")
+    try:
+        rows = field(json.loads(tag.string or ""), "rows") if tag else None
+    except (ValueError, TypeError):
+        return ""
+    answers = []
+    for row in rows if isinstance(rows, list) else []:
+        if field(field(row, "frame"), "role") != "assistant":
+            continue
+        source = field(row, "source")
+        markdown = field(source, "markdown") or field(field(source, "dil"), "fallbackMarkdown")
+        if isinstance(markdown, str) and markdown.strip():
+            answers.append(markdown.strip())
+    return "\n\n".join(answers)
+
+
 def parse_page(html: str, base_url: str) -> tuple[str, str]:
     """Return (text for Claude, image url). Prefers schema.org Recipe data."""
     soup = BeautifulSoup(html, "html.parser")
+    shared_chat = _find_chatgpt_share(soup)
+    if shared_chat:  # geen foto: og:image is hier het voorbeeldkaartje van ChatGPT, niet het gerecht
+        return shared_chat[:MAX_TEXT_CHARS], ""
+    if (urlparse(base_url).hostname or "").lower() in CHATGPT_HOSTS:
+        return "", ""  # zonder gesprek staat er alleen aanmeldtekst op de pagina; daar valt geen recept uit te halen
     image_url = ""
     og = soup.find("meta", property="og:image")
     if og and og.get("content"):
@@ -131,16 +176,27 @@ def parse_page(html: str, base_url: str) -> tuple[str, str]:
     return text[:MAX_TEXT_CHARS], image_url
 
 
+def request_headers(url: str) -> dict:
+    headers = {"User-Agent": USER_AGENT, "Accept-Language": "nl,en;q=0.8"}
+    if (urlparse(url).hostname or "").lower() in CHATGPT_HOSTS:
+        headers.update(DOCUMENT_HEADERS)
+    return headers
+
+
+def readable_page(text: str, image_url: str) -> tuple[str, str]:
+    """Geef een bruikbare melding als de pagina geen recepttekst bevat, in plaats van Claude te laten raden."""
+    if len(text) < MIN_PAGE_CHARS:
+        raise UnreadablePage(UNREADABLE_PAGE)
+    return text, image_url
+
+
 async def fetch_url(url: str) -> tuple[str, str]:
     _check_public_url(url)
     async with httpx.AsyncClient(follow_redirects=True, timeout=20) as client:
-        resp = await client.get(
-            url,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; Miso/1.1)", "Accept-Language": "nl,en;q=0.8"},
-        )
+        resp = await client.get(url, headers=request_headers(url))
         resp.raise_for_status()
         _check_public_url(str(resp.url))
-    return parse_page(resp.text, str(resp.url))
+    return readable_page(*parse_page(resp.text, str(resp.url)))
 
 
 def _response_text(message) -> str:
